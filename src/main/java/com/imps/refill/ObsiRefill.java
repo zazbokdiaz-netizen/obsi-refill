@@ -15,29 +15,24 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.phys.shapes.CollisionContext;
-import net.minecraft.world.level.block.ShulkerBoxBlock;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.PauseScreen;
-import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.component.DataComponents;
-import net.minecraft.world.item.component.ItemContainerContents;
-import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.inventory.ShulkerBoxMenu;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Holder;
-import net.minecraft.core.Direction;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.ShapeContext;
+import net.minecraft.block.ShulkerBoxBlock;
+import net.minecraft.client.gui.screen.GameMenuScreen;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.ContainerComponent;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.screen.ShulkerBoxScreenHandler;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -48,7 +43,7 @@ import java.util.Set;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 /**
- * Obsi Refill 0.2.0
+ * Obsi Refill 0.2.0 (port a Minecraft 1.21.11 / Yarn)
  *
  * Cuando te queda poco material, agarra una shulker del inventario, la pone
  * (por defecto boca abajo, colgando del logo), saca todo lo que pueda y LA DEJA
@@ -187,16 +182,15 @@ public class ObsiRefill extends Module {
     // --------------------------------------------------------------------- tick
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (mc.player == null || mc.level == null || mc.gameMode == null) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
         if (!mc.player.isAlive()) {
             if (estado != Estado.VIGILAR) fallar("moriste");
             return;
         }
 
-        if (cerrarEsc.get()) {
-            Screen pantalla = pantallaActual();
-            if (pantalla instanceof PauseScreen) pantalla.onClose();
+        if (cerrarEsc.get() && mc.currentScreen instanceof GameMenuScreen) {
+            mc.currentScreen.close();
         }
 
         if (espera > 0) { espera--; return; }
@@ -235,7 +229,7 @@ public class ObsiRefill extends Module {
     private void vigilar() {
         if (cooldown > 0) { cooldown--; return; }
         if (hayMenuAbierto()) return;
-        if (mc.player.tickCount % 5 != 0) return;
+        if (mc.player.age % 5 != 0) return;
 
         Item peor = null;
         int menor = Integer.MAX_VALUE;
@@ -258,7 +252,7 @@ public class ObsiRefill extends Module {
         }
 
         // 1) una shulker que ya dejamos puesta y todavia tiene material
-        cajas.removeIf(c -> !(mc.level.getBlockState(c.pos).getBlock() instanceof ShulkerBoxBlock));
+        cajas.removeIf(c -> !(mc.world.getBlockState(c.pos).getBlock() instanceof ShulkerBoxBlock));
 
         Caja mejor = null;
         double mejorD = Double.MAX_VALUE;
@@ -266,7 +260,7 @@ public class ObsiRefill extends Module {
             if (c.contenido.getOrDefault(itemActual, 0) <= 0) continue;
             boolean cerca = alcanza(c.pos);
             if (!cerca && (!volver.get() || c.lejos)) continue;
-            double d = mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(c.pos));
+            double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(c.pos));
             if (d < mejorD) { mejorD = d; mejor = c; }
         }
         if (mejor != null) {
@@ -283,13 +277,13 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        avisar(itemActual, "No quedan shulkers con " + itemActual.getDefaultInstance().getHoverName().getString() + ".");
+        avisar(itemActual, "No quedan shulkers con " + itemActual.getDefaultStack().getName().getString() + ".");
         terminar(200);
     }
 
     private void ir() {
         if (cajaActual == null) { cambiar(Estado.DECIDIR); return; }
-        if (!(mc.level.getBlockState(cajaActual.pos).getBlock() instanceof ShulkerBoxBlock)) {
+        if (!(mc.world.getBlockState(cajaActual.pos).getBlock() instanceof ShulkerBoxBlock)) {
             cajas.remove(cajaActual);
             cambiar(Estado.DECIDIR);
             return;
@@ -322,7 +316,7 @@ public class ObsiRefill extends Module {
                 espera = delay.get();
             }
             case 1 -> {
-                if (!esShulkerCon(mc.player.getInventory().getItem(hotbarSlot), itemActual)) {
+                if (!esShulkerCon(mc.player.getInventory().getStack(hotbarSlot), itemActual)) {
                     fallar("la shulker no llego a la hotbar");
                     return;
                 }
@@ -334,7 +328,7 @@ public class ObsiRefill extends Module {
                 if (!lugarSigueValido()) {
                     if (!buscarLugar()) { fallar("se ocupo el lugar y no encuentro otro"); return; }
                 }
-                Vec3 hit = puntoSoporte();
+                Vec3d hit = puntoSoporte();
                 BlockPos b = soporte;
                 Direction f = caraSoporte;
                 Rotations.rotate(Rotations.getYaw(hit), Rotations.getPitch(hit), () -> interactuar(hit, f, b));
@@ -342,7 +336,7 @@ public class ObsiRefill extends Module {
                 espera = delay.get();
             }
             case 3 -> {
-                if (mc.level.getBlockState(destino).getBlock() instanceof ShulkerBoxBlock) {
+                if (mc.world.getBlockState(destino).getBlock() instanceof ShulkerBoxBlock) {
                     InvUtils.swapBack();
                     cajaActual = new Caja(destino);
                     cajas.add(cajaActual);
@@ -360,13 +354,13 @@ public class ObsiRefill extends Module {
     private void abrir() {
         if (cajaActual == null) { cambiar(Estado.DECIDIR); return; }
 
-        if (!(mc.level.getBlockState(cajaActual.pos).getBlock() instanceof ShulkerBoxBlock)) {
+        if (!(mc.world.getBlockState(cajaActual.pos).getBlock() instanceof ShulkerBoxBlock)) {
             cajas.remove(cajaActual);
             cambiar(Estado.DECIDIR);
             return;
         }
 
-        if (mc.player.containerMenu instanceof ShulkerBoxMenu) {
+        if (mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler) {
             cambiar(Estado.SACAR);
             return;
         }
@@ -387,10 +381,10 @@ public class ObsiRefill extends Module {
 
         if (ticksEstado % 10 == 1) {
             if (++intentos > 5) { fallar("no pude abrir la shulker"); return; }
-            Vec3 ojos = mc.player.getEyePosition();
-            Vec3 c = Vec3.atCenterOf(cajaActual.pos);
-            Direction cara = Direction.getApproximateNearest(ojos.x - c.x, ojos.y - c.y, ojos.z - c.z);
-            Vec3 hit = c.add(cara.getStepX() * 0.49, cara.getStepY() * 0.49, cara.getStepZ() * 0.49);
+            Vec3d ojos = mc.player.getEyePos();
+            Vec3d c = Vec3d.ofCenter(cajaActual.pos);
+            Direction cara = Direction.getFacing(ojos.x - c.x, ojos.y - c.y, ojos.z - c.z);
+            Vec3d hit = c.add(cara.getOffsetX() * 0.49, cara.getOffsetY() * 0.49, cara.getOffsetZ() * 0.49);
             BlockPos p = cajaActual.pos;
             Rotations.rotate(Rotations.getYaw(hit), Rotations.getPitch(hit), () -> interactuar(hit, cara, p));
         }
@@ -398,7 +392,7 @@ public class ObsiRefill extends Module {
 
     private void sacar() {
         // si el menu se cerro (por ejemplo con ESC), volver a abrir
-        if (!(mc.player.containerMenu instanceof ShulkerBoxMenu h)) {
+        if (!(mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler h)) {
             cambiar(Estado.ABRIR);
             return;
         }
@@ -416,8 +410,8 @@ public class ObsiRefill extends Module {
         int slot = -1;
         boolean habiaDelItem = false;
         for (int i = 0; i < 27; i++) {
-            ItemStack s = h.getSlot(i).getItem();
-            if (s.isEmpty() || !s.is(itemActual)) continue;
+            ItemStack s = h.getSlot(i).getStack();
+            if (s.isEmpty() || !s.isOf(itemActual)) continue;
             habiaDelItem = true;
             if (hayLugarPara(s)) { slot = i; break; }
         }
@@ -443,9 +437,9 @@ public class ObsiRefill extends Module {
             espera = 3;
             return;
         }
-        if (mc.player.containerMenu instanceof ShulkerBoxMenu h) {
+        if (mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler h) {
             anotarContenido(h);
-            mc.player.closeContainer();
+            mc.player.closeHandledScreen();
             espera = 2;
             return;
         }
@@ -487,7 +481,7 @@ public class ObsiRefill extends Module {
     private void limpiar() {
         PathManagers.get().stop();
         if (mc.player != null) {
-            if (mc.player.containerMenu instanceof ShulkerBoxMenu) mc.player.closeContainer();
+            if (mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler) mc.player.closeHandledScreen();
             InvUtils.swapBack();
         }
     }
@@ -517,63 +511,41 @@ public class ObsiRefill extends Module {
         if ((prender.get() || printerEstabaOn) && !m.isActive()) m.toggle();
     }
 
-    private static Field campoPantalla;
-    private static boolean campoBuscado;
-
-    /** Pantalla actual (buscada por tipo para no depender del nombre del campo). */
-    private Screen pantallaActual() {
-        try {
-            if (!campoBuscado) {
-                campoBuscado = true;
-                for (Field f : Minecraft.class.getDeclaredFields()) {
-                    if (f.getType() == Screen.class && !Modifier.isStatic(f.getModifiers())) {
-                        f.setAccessible(true);
-                        campoPantalla = f;
-                        break;
-                    }
-                }
-            }
-            return campoPantalla == null ? null : (Screen) campoPantalla.get(mc);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
     /** true si hay un contenedor (cofre, shulker, etc.) abierto. */
     private boolean hayMenuAbierto() {
-        return mc.player.containerMenu != mc.player.inventoryMenu;
+        return mc.player.currentScreenHandler != mc.player.playerScreenHandler;
     }
 
     private boolean alcanza(BlockPos p) {
-        return mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(p)) <= 4.2;
+        return mc.player.getEyePos().distanceTo(Vec3d.ofCenter(p)) <= 4.2;
     }
 
     // ---- inventario
     private int contar(Item it) {
         int total = 0;
         for (int i = 0; i < 36; i++) {
-            ItemStack s = mc.player.getInventory().getItem(i);
-            if (s.is(it)) total += s.getCount();
+            ItemStack s = mc.player.getInventory().getStack(i);
+            if (s.isOf(it)) total += s.getCount();
         }
-        ItemStack off = mc.player.getOffhandItem();
-        if (off.is(it)) total += off.getCount();
+        ItemStack off = mc.player.getOffHandStack();
+        if (off.isOf(it)) total += off.getCount();
         return total;
     }
 
     private boolean hayLugarPara(Item it) {
         for (int i = 0; i < 36; i++) {
-            ItemStack s = mc.player.getInventory().getItem(i);
+            ItemStack s = mc.player.getInventory().getStack(i);
             if (s.isEmpty()) return true;
-            if (s.is(it) && s.getCount() < s.getMaxStackSize()) return true;
+            if (s.isOf(it) && s.getCount() < s.getMaxCount()) return true;
         }
         return false;
     }
 
     private boolean hayLugarPara(ItemStack stack) {
         for (int i = 0; i < 36; i++) {
-            ItemStack s = mc.player.getInventory().getItem(i);
+            ItemStack s = mc.player.getInventory().getStack(i);
             if (s.isEmpty()) return true;
-            if (ItemStack.isSameItemSameComponents(s, stack) && s.getCount() < s.getMaxStackSize()) return true;
+            if (ItemStack.areItemsAndComponentsEqual(s, stack) && s.getCount() < s.getMaxCount()) return true;
         }
         return false;
     }
@@ -584,78 +556,56 @@ public class ObsiRefill extends Module {
 
     private static boolean esShulkerCon(ItemStack s, Item it) {
         if (!esShulker(s)) return false;
-        ItemContainerContents c = s.get(DataComponents.CONTAINER);
+        ContainerComponent c = s.get(DataComponentTypes.CONTAINER);
         if (c == null) return false;
-        for (Object x : c.nonEmptyItems()) {
-            if (esDelItem(x, it)) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Dice si un elemento del contenido de la shulker es el item buscado.
-     * Busca por tipo (ItemStack, Item o Holder) para no depender de como se llame cada metodo.
-     */
-    private static boolean esDelItem(Object e, Item it) {
-        if (e instanceof ItemStack st) return st.is(it);
-        for (java.lang.reflect.Method m : e.getClass().getMethods()) {
-            if (m.getParameterCount() != 0 || m.getReturnType() == void.class) continue;
-            if (m.getDeclaringClass() == Object.class) continue;
-            try {
-                m.setAccessible(true);
-                Object r = m.invoke(e);
-                if (r instanceof ItemStack st2 && st2.is(it)) return true;
-                if (r instanceof Item i && i == it) return true;
-                if (r instanceof Holder<?> h && h.value() == it) return true;
-            } catch (Throwable ignored) {
-                // seguimos con el siguiente metodo
-            }
+        for (ItemStack x : c.iterateNonEmpty()) {
+            if (x.isOf(it)) return true;
         }
         return false;
     }
 
     private int buscarShulkerInv(Item it) {
         for (int i = 0; i < 36; i++) {
-            if (esShulkerCon(mc.player.getInventory().getItem(i), it)) return i;
+            if (esShulkerCon(mc.player.getInventory().getStack(i), it)) return i;
         }
         return -1;
     }
 
     private int slotHotbarLibre() {
-        for (int i = 0; i < 9; i++) if (mc.player.getInventory().getItem(i).isEmpty()) return i;
-        for (int i = 0; i < 9; i++) if (!(mc.player.getInventory().getItem(i).getItem() instanceof BlockItem)) return i;
+        for (int i = 0; i < 9; i++) if (mc.player.getInventory().getStack(i).isEmpty()) return i;
+        for (int i = 0; i < 9; i++) if (!(mc.player.getInventory().getStack(i).getItem() instanceof BlockItem)) return i;
         return 8;
     }
 
     private int slotManoSegura() {
         for (int i = 0; i < 9; i++) {
-            ItemStack s = mc.player.getInventory().getItem(i);
+            ItemStack s = mc.player.getInventory().getStack(i);
             if (s.isEmpty() || !(s.getItem() instanceof BlockItem)) return i;
         }
         return -1;
     }
 
-    private void anotarContenido(ShulkerBoxMenu h) {
+    private void anotarContenido(ShulkerBoxScreenHandler h) {
         if (cajaActual == null) return;
         cajaActual.contenido.clear();
         for (int i = 0; i < 27; i++) {
-            ItemStack s = h.getSlot(i).getItem();
+            ItemStack s = h.getSlot(i).getStack();
             if (!s.isEmpty()) cajaActual.contenido.merge(s.getItem(), s.getCount(), Integer::sum);
         }
     }
 
     // ---- colocacion
     private boolean libre(BlockPos p) {
-        BlockState st = mc.level.getBlockState(p);
-        return (st.isAir() || st.canBeReplaced()) && st.getFluidState().isEmpty();
+        BlockState st = mc.world.getBlockState(p);
+        return (st.isAir() || st.isReplaceable()) && st.getFluidState().isEmpty();
     }
 
     private boolean buscarLugar() {
         boolean abajo = orientacion.get() == Orientacion.ABAJO;
         Direction cara = abajo ? Direction.DOWN : Direction.UP;
-        BlockPos base = mc.player.blockPosition();
-        Vec3 ojos = mc.player.getEyePosition();
-        BlockState estadoCaja = Blocks.SHULKER_BOX.defaultBlockState();
+        BlockPos base = mc.player.getBlockPos();
+        Vec3d ojos = mc.player.getEyePos();
+        BlockState estadoCaja = Blocks.SHULKER_BOX.getDefaultState();
 
         double mejor = Double.MAX_VALUE;
         BlockPos mejorB = null;
@@ -663,18 +613,18 @@ public class ObsiRefill extends Module {
         for (int dx = -3; dx <= 3; dx++) {
             for (int dy = -4; dy <= 2; dy++) {
                 for (int dz = -3; dz <= 3; dz++) {
-                    BlockPos b = base.offset(dx, dy, dz);
-                    BlockState sb = mc.level.getBlockState(b);
+                    BlockPos b = base.add(dx, dy, dz);
+                    BlockState sb = mc.world.getBlockState(b);
                     if (sb.isAir() || sb.hasBlockEntity() || sb.getBlock() instanceof ShulkerBoxBlock) continue;
-                    if (!sb.isFaceSturdy(mc.level, b, cara)) continue;
+                    if (!sb.isSideSolidFullSquare(mc.world, b, cara)) continue;
 
-                    BlockPos s = b.relative(cara);
-                    BlockPos tapa = s.relative(cara);
+                    BlockPos s = b.offset(cara);
+                    BlockPos tapa = s.offset(cara);
                     if (!libre(s) || !libre(tapa)) continue;
-                    if (s.equals(base) || s.equals(base.above())) continue;
-                    if (!mc.level.isUnobstructed(estadoCaja, s, CollisionContext.empty())) continue;
+                    if (s.equals(base) || s.equals(base.up())) continue;
+                    if (!mc.world.canPlace(estadoCaja, s, ShapeContext.absent())) continue;
 
-                    double d = ojos.distanceTo(Vec3.atCenterOf(s));
+                    double d = ojos.distanceTo(Vec3d.ofCenter(s));
                     if (d > 4.0) continue;
                     if (d < mejor) { mejor = d; mejorB = b; }
                 }
@@ -684,24 +634,24 @@ public class ObsiRefill extends Module {
         if (mejorB == null) return false;
         soporte = mejorB;
         caraSoporte = cara;
-        destino = mejorB.relative(cara);
+        destino = mejorB.offset(cara);
         return true;
     }
 
     private boolean lugarSigueValido() {
         return soporte != null && destino != null
             && libre(destino)
-            && mc.level.isUnobstructed(Blocks.SHULKER_BOX.defaultBlockState(), destino, CollisionContext.empty())
+            && mc.world.canPlace(Blocks.SHULKER_BOX.getDefaultState(), destino, ShapeContext.absent())
             && alcanza(destino);
     }
 
-    private Vec3 puntoSoporte() {
-        Vec3 c = Vec3.atCenterOf(soporte);
-        return c.add(caraSoporte.getStepX() * 0.5, caraSoporte.getStepY() * 0.5, caraSoporte.getStepZ() * 0.5);
+    private Vec3d puntoSoporte() {
+        Vec3d c = Vec3d.ofCenter(soporte);
+        return c.add(caraSoporte.getOffsetX() * 0.5, caraSoporte.getOffsetY() * 0.5, caraSoporte.getOffsetZ() * 0.5);
     }
 
-    private void interactuar(Vec3 hit, Direction cara, BlockPos pos) {
-        if (mc.player == null || mc.gameMode == null) return;
-        mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, cara, pos, false));
+    private void interactuar(Vec3d hit, Direction cara, BlockPos pos) {
+        if (mc.player == null || mc.interactionManager == null) return;
+        mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, new BlockHitResult(hit, cara, pos, false));
     }
 }
