@@ -32,6 +32,7 @@ import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
@@ -520,7 +521,7 @@ public class ObsiRefill extends Module {
     private static boolean campoBuscado;
 
     /** Pantalla actual (buscada por tipo para no depender del nombre del campo). */
-    private static Screen pantallaActual() {
+    private Screen pantallaActual() {
         try {
             if (!campoBuscado) {
                 campoBuscado = true;
@@ -585,8 +586,30 @@ public class ObsiRefill extends Module {
         if (!esShulker(s)) return false;
         ItemContainerContents c = s.get(DataComponents.CONTAINER);
         if (c == null) return false;
-        for (ItemStack x : c.nonEmptyItems()) {
-            if (x.is(it)) return true;
+        for (Object x : c.nonEmptyItems()) {
+            if (esDelItem(x, it)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Dice si un elemento del contenido de la shulker es el item buscado.
+     * Busca por tipo (ItemStack, Item o Holder) para no depender de como se llame cada metodo.
+     */
+    private static boolean esDelItem(Object e, Item it) {
+        if (e instanceof ItemStack st) return st.is(it);
+        for (java.lang.reflect.Method m : e.getClass().getMethods()) {
+            if (m.getParameterCount() != 0 || m.getReturnType() == void.class) continue;
+            if (m.getDeclaringClass() == Object.class) continue;
+            try {
+                m.setAccessible(true);
+                Object r = m.invoke(e);
+                if (r instanceof ItemStack st2 && st2.is(it)) return true;
+                if (r instanceof Item i && i == it) return true;
+                if (r instanceof Holder<?> h && h.value() == it) return true;
+            } catch (Throwable ignored) {
+                // seguimos con el siguiente metodo
+            }
         }
         return false;
     }
