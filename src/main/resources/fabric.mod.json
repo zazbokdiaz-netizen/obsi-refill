@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "obsi-refill",
+  "version": "0.2.0",
+  "name": "Obsi Refill",
+  "description": "Rellena obsidiana desde shulkers que quedan puestas bajo el logo.",
+  "authors": ["zazbo"],
+  "environment": "client",
+  "entrypoints": { "meteor": ["com.imps.refill.RefillAddon"] },
+  "depends": { "java": ">=21", "minecraft": ["1.21.11"], "meteor-client": "*" }
+}
