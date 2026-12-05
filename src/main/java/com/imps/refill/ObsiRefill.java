@@ -19,7 +19,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.BlockItem;
@@ -27,13 +29,14 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.inventory.ShulkerBoxMenu;
-import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -190,7 +193,10 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        if (cerrarEsc.get() && mc.screen instanceof PauseScreen) mc.setScreen(null);
+        if (cerrarEsc.get()) {
+            Screen pantalla = pantallaActual();
+            if (pantalla instanceof PauseScreen) pantalla.onClose();
+        }
 
         if (espera > 0) { espera--; return; }
 
@@ -227,7 +233,7 @@ public class ObsiRefill extends Module {
     // ------------------------------------------------------------------ estados
     private void vigilar() {
         if (cooldown > 0) { cooldown--; return; }
-        if (mc.screen != null) return;
+        if (hayMenuAbierto()) return;
         if (mc.player.tickCount % 5 != 0) return;
 
         Item peor = null;
@@ -359,7 +365,7 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        if (mc.screen != null && mc.player.containerMenu instanceof ShulkerBoxMenu) {
+        if (mc.player.containerMenu instanceof ShulkerBoxMenu) {
             cambiar(Estado.SACAR);
             return;
         }
@@ -391,7 +397,7 @@ public class ObsiRefill extends Module {
 
     private void sacar() {
         // si el menu se cerro (por ejemplo con ESC), volver a abrir
-        if (mc.screen == null || !(mc.player.containerMenu instanceof ShulkerBoxMenu h)) {
+        if (!(mc.player.containerMenu instanceof ShulkerBoxMenu h)) {
             cambiar(Estado.ABRIR);
             return;
         }
@@ -424,7 +430,7 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        mc.gameMode.handleInventoryMouseClick(h.containerId, slot, 0, ClickType.QUICK_MOVE, mc.player);
+        InvUtils.shiftClick().slotId(slot);
         sacadosRecarga++;
         espera = delay.get();
     }
@@ -436,7 +442,7 @@ public class ObsiRefill extends Module {
             espera = 3;
             return;
         }
-        if (mc.screen != null && mc.player.containerMenu instanceof ShulkerBoxMenu h) {
+        if (mc.player.containerMenu instanceof ShulkerBoxMenu h) {
             anotarContenido(h);
             mc.player.closeContainer();
             espera = 2;
@@ -510,6 +516,33 @@ public class ObsiRefill extends Module {
         if ((prender.get() || printerEstabaOn) && !m.isActive()) m.toggle();
     }
 
+    private static Field campoPantalla;
+    private static boolean campoBuscado;
+
+    /** Pantalla actual (buscada por tipo para no depender del nombre del campo). */
+    private static Screen pantallaActual() {
+        try {
+            if (!campoBuscado) {
+                campoBuscado = true;
+                for (Field f : Minecraft.class.getDeclaredFields()) {
+                    if (f.getType() == Screen.class && !Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        campoPantalla = f;
+                        break;
+                    }
+                }
+            }
+            return campoPantalla == null ? null : (Screen) campoPantalla.get(mc);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** true si hay un contenedor (cofre, shulker, etc.) abierto. */
+    private boolean hayMenuAbierto() {
+        return mc.player.containerMenu != mc.player.inventoryMenu;
+    }
+
     private boolean alcanza(BlockPos p) {
         return mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(p)) <= 4.2;
     }
@@ -551,7 +584,11 @@ public class ObsiRefill extends Module {
     private static boolean esShulkerCon(ItemStack s, Item it) {
         if (!esShulker(s)) return false;
         ItemContainerContents c = s.get(DataComponents.CONTAINER);
-        return c != null && c.stream().anyMatch(x -> !x.isEmpty() && x.is(it));
+        if (c == null) return false;
+        for (ItemStack x : c.nonEmptyItems()) {
+            if (x.is(it)) return true;
+        }
+        return false;
     }
 
     private int buscarShulkerInv(Item it) {
@@ -643,6 +680,5 @@ public class ObsiRefill extends Module {
     private void interactuar(Vec3 hit, Direction cara, BlockPos pos) {
         if (mc.player == null || mc.gameMode == null) return;
         mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, cara, pos, false));
-        mc.player.swing(InteractionHand.MAIN_HAND);
     }
 }
