@@ -79,9 +79,9 @@ public class ObsiRefill extends Module {
 
     /** Lo que sabemos de un cofre. */
     private static class Cofre {
-        boolean vacio = false;
         boolean fallo = false;
-        long visita = -1;
+        long visita = -1;                                // cuando fallo (no se pudo abrir / no estaba)
+        final Map<Item, Long> sinItem = new HashMap<>(); // cuando se vio sin ese material
     }
 
     // ------------------------------------------------------------------ ajustes
@@ -154,6 +154,18 @@ public class ObsiRefill extends Module {
         .defaultValue(true)
         .build());
 
+    private final Setting<Boolean> soloLoQueTengo = sg.add(new BoolSetting.Builder()
+        .name("solo-lo-que-tengo")
+        .description("Solo rellena materiales que alguna vez tuviste (suelto o en una shulker). Si tu logo es solo de llorona, no busca obsidiana comun.")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Boolean> mensajes = sg.add(new BoolSetting.Builder()
+        .name("mensajes")
+        .description("Avisa en el chat lo que hace (viajes, cofres, regreso) para que puedas ver que pasa.")
+        .defaultValue(true)
+        .build());
+
     // --- cofres
     private final Setting<Boolean> usarCofres = sgC.add(new BoolSetting.Builder()
         .name("usar-cofres")
@@ -183,10 +195,26 @@ public class ObsiRefill extends Module {
 
     private final Setting<Integer> reserva = sgC.add(new IntSetting.Builder()
         .name("slots-reserva")
-        .description("Slots libres que deja en el inventario al sacar del cofre.")
-        .defaultValue(3)
+        .description("Slots libres que deja en el inventario al sacar del cofre (los necesita para sacar de las shulkers).")
+        .defaultValue(8)
         .range(0, 20)
         .sliderRange(0, 12)
+        .build());
+
+    private final Setting<Integer> maxShulkers = sgC.add(new IntSetting.Builder()
+        .name("shulkers-por-material")
+        .description("Maximo de shulkers de cada material que lleva encima (asi no se llena el inventario).")
+        .defaultValue(12)
+        .range(1, 27)
+        .sliderRange(1, 24)
+        .build());
+
+    private final Setting<Integer> reintento = sgC.add(new IntSetting.Builder()
+        .name("reintento-cofre")
+        .description("Segundos que espera antes de volver a un cofre donde no habia el material (o que fallo).")
+        .defaultValue(60)
+        .range(10, 900)
+        .sliderRange(10, 300)
         .build());
 
     private final Setting<Integer> timeoutViaje = sgC.add(new IntSetting.Builder()
@@ -222,6 +250,10 @@ public class ObsiRefill extends Module {
     private BlockPos regreso;
     private boolean volviendo;
     private int sacadosCofre;
+    private final Set<Item> vistos = new HashSet<>();                  // materiales que alguna vez tuvimos
+    private final Map<Item, Long> bloqueadoHasta = new HashMap<>();   // material sin fuente: no insistir hasta este tick
+    private final Map<Item, Integer> fallosViaje = new HashMap<>();
+    private Item itemViaje;
     private List<BlockPos> escaneoCache = new ArrayList<>();
     private long escaneoTick = -100000;
 
@@ -238,6 +270,10 @@ public class ObsiRefill extends Module {
         cajas.clear();
         avisados.clear();
         cofres.clear();
+        bloqueadoHasta.clear();
+        fallosViaje.clear();
+        vistos.clear();
+        itemViaje = null;
         visitadosViaje.clear();
         cofreActual = null;
         regreso = null;
@@ -344,7 +380,9 @@ public class ObsiRefill extends Module {
         int menor = Integer.MAX_VALUE;
         for (Item it : items.get()) {
             int n = contar(it);
-            if (n > minimo.get()) avisados.remove(it);
+            if (n > 0 || contarShulkers(it) > 0) vistos.add(it);
+            if (n > minimo.get()) { avisados.remove(it); bloqueadoHasta.remove(it); fallosViaje.remove(it); }
+            if (!relevante(it)) continue;
             if (n <= minimo.get() && n < menor) { menor = n; peor = it; }
         }
         if (peor == null) return;
@@ -354,8 +392,31 @@ public class ObsiRefill extends Module {
     }
 
     private boolean algunoNecesitaRellenar() {
-        for (Item it : items.get()) if (contar(it) <= minimo.get()) return true;
+        for (Item it : items.get()) if (relevante(it) && contar(it) <= minimo.get()) return true;
         return false;
+    }
+
+    /** Un material cuenta si no esta bloqueado y (si esta activado) alguna vez lo tuvimos. */
+    private boolean relevante(Item it) {
+        if (bloqueado(it)) return false;
+        if (!soloLoQueTengo.get() || vistos.isEmpty()) return true;
+        return vistos.contains(it);
+    }
+
+    private void msg(String s) {
+        if (mensajes.get()) info(s);
+    }
+
+    /** true si ese material no tiene fuente y estamos esperando para reintentar (asi no hay bucles). */
+    private boolean bloqueado(Item it) {
+        Long hasta = bloqueadoHasta.get(it);
+        return hasta != null && mc.world != null && mc.world.getTime() < hasta;
+    }
+
+    private void bloquear(Item it, int ticks, String motivo) {
+        bloqueadoHasta.put(it, mc.world.getTime() + ticks);
+        String nombre = it.getDefaultStack().getName().getString();
+        if (avisados.add(it)) warning(motivo.replace("{item}", nombre) + " Sigo con lo demas y reintento en " + Math.max(1, ticks / 1200) + " min.");
     }
 
     private void decidir() {
@@ -406,9 +467,8 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        avisar(itemActual, "No quedan shulkers con " + itemActual.getDefaultStack().getName().getString()
-            + (usarCofres.get() ? " y no hay cofres disponibles." : "."));
-        terminar(200);
+        bloquear(itemActual, 1200, "No encontre {item} en shulkers ni en cofres.");
+        terminar(40);
     }
 
     private void ir() {
@@ -573,12 +633,14 @@ public class ObsiRefill extends Module {
     // ------------------------------------------------------------ viaje a cofres
     private boolean prepararViaje() {
         if (!usarCofres.get()) return false;
-        BlockPos c = elegirCofre();
+        BlockPos c = elegirCofre(itemActual);
         if (c == null) return false;
         if (regreso == null) {
             regreso = puntoRegreso();
             visitadosViaje.clear();
             volviendo = false;
+            itemViaje = itemActual;
+            msg("Sin shulkers de " + itemActual.getDefaultStack().getName().getString() + ": salgo a buscar a los cofres.");
         }
         cofreActual = c;
         return true;
@@ -642,6 +704,8 @@ public class ObsiRefill extends Module {
         ScreenHandler h = mc.player.currentScreenHandler;
         int n = h.slots.size() - 36; // los ultimos 36 son el inventario del jugador
 
+        Item necesito = itemActual;
+
         if (paso == 0) {
             info(cofreActual).visita = mc.world.getTime();
             sacadosCofre = 0;
@@ -650,23 +714,53 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        if (libres() <= reserva.get()) { cambiar(Estado.C_CERRAR); return; }
+        // este cofre no tiene lo que falta: lo recuerdo y me voy (nada de quedarse abriendo y cerrando)
+        if (sacadosCofre == 0 && !hayEnCofre(h, n, necesito)) {
+            info(cofreActual).sinItem.put(necesito, mc.world.getTime());
+            cambiar(Estado.C_CERRAR);
+            return;
+        }
+
+        // inventario sin lugar: no puedo sacar nada, asi que no insisto con este material
+        if (libres() <= reserva.get()) {
+            if (sacadosCofre == 0 && !necesidadCubierta()) {
+                bloquear(necesito, 1200, "Inventario sin lugar para sacar {item} del cofre: libera slots (slots-reserva).");
+            }
+            cambiar(Estado.C_CERRAR);
+            return;
+        }
 
         int slot = -1;
-        // 1) shulkers con material (traen mucho de una)
-        for (int i = 0; i < n; i++) {
-            if (esShulkerConAlguno(h.getSlot(i).getStack())) { slot = i; break; }
+
+        // 1) shulker con el material que FALTA (si todavia no llevo el maximo de ese material)
+        if (contarShulkers(necesito) < maxShulkers.get()) {
+            for (int i = 0; i < n; i++) {
+                if (esShulkerCon(h.getSlot(i).getStack(), necesito)) { slot = i; break; }
+            }
         }
-        // 2) stacks sueltos
+
+        // 2) shulker de los otros materiales, hasta el maximo de cada uno (para llevar de los dos)
         if (slot < 0) {
+            for (int i = 0; i < n && slot < 0; i++) {
+                ItemStack s = h.getSlot(i).getStack();
+                for (Item it : items.get()) {
+                    if (it == necesito) continue;
+                    if (contarShulkers(it) < maxShulkers.get() && esShulkerCon(s, it)) { slot = i; break; }
+                }
+            }
+        }
+
+        // 3) stacks sueltos del material que falta (solo si no tengo ninguna shulker de ese material)
+        if (slot < 0 && contarShulkers(necesito) == 0) {
             for (int i = 0; i < n; i++) {
                 ItemStack s = h.getSlot(i).getStack();
-                if (!s.isEmpty() && items.get().contains(s.getItem())) { slot = i; break; }
+                if (!s.isEmpty() && s.isOf(necesito)) { slot = i; break; }
             }
         }
 
         if (slot < 0) {
-            if (sacadosCofre == 0) info(cofreActual).vacio = true;
+            // si este cofre no tiene NADA del material que falta, lo recuerdo (solo para ese material)
+            if (!hayEnCofre(h, n, necesito)) info(cofreActual).sinItem.put(necesito, mc.world.getTime());
             cambiar(Estado.C_CERRAR);
             return;
         }
@@ -689,11 +783,14 @@ public class ObsiRefill extends Module {
         }
         InvUtils.swapBack();
 
-        if (cofreActual != null) visitadosViaje.add(cofreActual);
+        if (cofreActual != null) {
+            visitadosViaje.add(cofreActual);
+            if (sacadosCofre > 0) msg("Saque " + sacadosCofre + " cosas del cofre " + fmt(cofreActual) + ".");
+        }
 
-        // si todavia hay lugar de sobra, probar con otro cofre
-        if (libres() > reserva.get() + 2) {
-            BlockPos otro = elegirCofre();
+        // si todavia no tengo el material que falta, probar con otro cofre
+        if (!necesidadCubierta() && libres() > reserva.get() + 1) {
+            BlockPos otro = elegirCofre(itemActual);
             if (otro != null) {
                 cofreActual = otro;
                 cambiar(Estado.C_IR);
@@ -719,6 +816,8 @@ public class ObsiRefill extends Module {
 
         if (Math.sqrt(dx * dx + dz * dz) <= 2.5 && Math.abs(dy) <= 3.0) {
             PathManagers.get().stop();
+            evaluarViaje();
+            msg("Volvi al punto de construccion.");
             regreso = null;
             volviendo = false;
             visitadosViaje.clear();
@@ -729,8 +828,22 @@ public class ObsiRefill extends Module {
         if (ticksEstado % 20 == 1) PathManagers.get().moveTo(regreso, false);
     }
 
+    /** Al volver de un viaje: si no trajo el material, no insistir en bucle (se bloquea ese material un rato). */
+    private void evaluarViaje() {
+        Item it = itemViaje;
+        itemViaje = null;
+        if (it == null) return;
+        if (contarShulkers(it) > 0 || contar(it) > minimo.get()) {
+            fallosViaje.remove(it);
+            bloqueadoHasta.remove(it);
+            return;
+        }
+        int f = fallosViaje.merge(it, 1, Integer::sum);
+        bloquear(it, Math.min(1200 * f, 6000), "No pude traer {item} de los cofres.");
+    }
+
     /** Elige el cofre mas conveniente: primero los de la lista, despues los encontrados cerca. */
-    private BlockPos elegirCofre() {
+    private BlockPos elegirCofre(Item necesita) {
         long ahora = mc.world.getTime();
         List<BlockPos> lista = new ArrayList<>();
         for (String s : cofresCfg.get()) {
@@ -747,7 +860,12 @@ public class ObsiRefill extends Module {
             BlockPos p = lista.get(i);
             if (visitadosViaje.contains(p)) continue;
             Cofre c = cofres.get(p);
-            if (c != null && c.visita >= 0 && ahora - c.visita < 6000 && (c.vacio || c.fallo)) continue;
+            if (c != null) {
+                long esperaTicks = reintento.get() * 20L;
+                if (c.fallo && ahora - c.visita < esperaTicks) continue;
+                Long visto = c.sinItem.get(necesita);
+                if (visto != null && ahora - visto < esperaTicks) continue;
+            }
             double score = yo.distanceTo(Vec3d.ofCenter(p)) + (i >= manuales ? 100000 : 0);
             if (score < mejorScore) { mejorScore = score; mejor = p; }
         }
@@ -773,6 +891,29 @@ public class ObsiRefill extends Module {
             }
         }
         for (BlockPos p : escaneoCache) if (!lista.contains(p)) lista.add(p);
+    }
+
+    /** true si el cofre abierto tiene algo del material (shulker con el o stack suelto). */
+    private boolean hayEnCofre(ScreenHandler h, int n, Item it) {
+        for (int i = 0; i < n; i++) {
+            ItemStack s = h.getSlot(i).getStack();
+            if (s.isEmpty()) continue;
+            if (s.isOf(it) || esShulkerCon(s, it)) return true;
+        }
+        return false;
+    }
+
+    /** Cuantas shulkers con ese material llevo en el inventario. */
+    private int contarShulkers(Item it) {
+        int total = 0;
+        for (int i = 0; i < 36; i++) {
+            if (esShulkerCon(mc.player.getInventory().getStack(i), it)) total++;
+        }
+        return total;
+    }
+
+    private boolean necesidadCubierta() {
+        return itemActual == null || contarShulkers(itemActual) > 0 || contar(itemActual) > minimo.get();
     }
 
     private BlockPos parsear(String s) {
@@ -991,7 +1132,10 @@ public class ObsiRefill extends Module {
         cajaActual.contenido.clear();
         for (int i = 0; i < 27; i++) {
             ItemStack s = h.getSlot(i).getStack();
-            if (!s.isEmpty()) cajaActual.contenido.merge(s.getItem(), s.getCount(), Integer::sum);
+            if (!s.isEmpty()) {
+                cajaActual.contenido.merge(s.getItem(), s.getCount(), Integer::sum);
+                if (items.get().contains(s.getItem())) vistos.add(s.getItem());
+            }
         }
     }
 
@@ -1003,7 +1147,12 @@ public class ObsiRefill extends Module {
 
     private boolean buscarLugar() {
         boolean abajo = orientacion.get() == Orientacion.ABAJO;
-        Direction cara = abajo ? Direction.DOWN : Direction.UP;
+        if (buscarLugarCon(abajo ? Direction.DOWN : Direction.UP)) return true;
+        // si no hay lugar con la orientacion elegida, probar con la otra
+        return buscarLugarCon(abajo ? Direction.UP : Direction.DOWN);
+    }
+
+    private boolean buscarLugarCon(Direction cara) {
         BlockPos base = mc.player.getBlockPos();
         Vec3d ojos = mc.player.getEyePos();
         BlockState estadoCaja = Blocks.SHULKER_BOX.getDefaultState();
