@@ -7,6 +7,7 @@ public class RefillAddon extends MeteorAddon {
     @Override
     public void onInitialize() {
         Modules.get().add(new ObsiRefill());
+        Modules.get().add(new ObsiDefensa());
     }
 
     @Override
