@@ -931,7 +931,7 @@ public class ObsiRefill extends Module {
         Vec3d yo = mc.player.getEyePos();
         for (int i = 0; i < lista.size(); i++) {
             BlockPos p = lista.get(i);
-            if (visitadosViaje.contains(p)) continue;
+            if (i >= manuales && !esContenedor(p)) continue;
             Cofre c = cofres.get(p);
             if (c != null) {
                 long esperaTicks = reintento.get() * 20L;
@@ -985,7 +985,7 @@ public class ObsiRefill extends Module {
 
     private void escanear(int r, List<BlockPos> lista) {
         long ahora = mc.world.getTime();
-        if (ahora - escaneoTick > 1200) {
+        if (ahora - escaneoTick > 300) {
             escaneoTick = ahora;
             escaneoCache = new ArrayList<>();
             BlockPos base = mc.player.getBlockPos();
