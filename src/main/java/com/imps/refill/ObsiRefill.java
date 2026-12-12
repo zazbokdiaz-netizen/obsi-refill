@@ -30,9 +30,11 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -50,7 +52,7 @@ import java.util.regex.Pattern;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 /**
- * Obsi Refill 0.3.0
+ * Obsi Refill 0.4.0
  *
  * - Cuando te queda poco material, agarra una shulker del inventario, la pone
  *   (por defecto boca abajo), saca todo lo que pueda y LA DEJA PUESTA.
@@ -58,6 +60,9 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
  *   (coordenadas que le pasas, o los que encuentre cerca), saca shulkers/obsidiana
  *   y VUELVE al punto donde estaba para que el printer siga construyendo.
  * - Se pausa solo cuando ObsiDefensa esta peleando o comiendo.
+ * - En la lista de cofres se puede poner un codigo de material entre llaves al lado de las
+ *   coords, ej: 100 64 200 {obsi}  (ver codigos_materiales_cofres.txt). Asi cuando falta ese
+ *   material el bot va a ESE cofre primero.
  */
 public class ObsiRefill extends Module {
 
@@ -84,6 +89,31 @@ public class ObsiRefill extends Module {
         final Map<Item, Long> sinItem = new HashMap<>(); // cuando se vio sin ese material
     }
 
+    /** Codigos cortos para los cofres: {obsi}, {obsi.cry}, ... (ver codigos_materiales_cofres.txt). */
+    private static final Map<String, String> ALIAS = Map.ofEntries(
+        Map.entry("obsi", "obsidian"), Map.entry("obsi.cry", "crying_obsidian"),
+        Map.entry("vidrio", "glass"), Map.entry("piedra", "stone"), Map.entry("adoquin", "cobblestone"),
+        Map.entry("tierra", "dirt"), Map.entry("arena", "sand"), Map.entry("grava", "gravel"),
+        Map.entry("glow", "glowstone"), Map.entry("linterna.mar", "sea_lantern"),
+        Map.entry("amatista", "amethyst_block"), Map.entry("tnt", "tnt"),
+        Map.entry("hierro", "iron_block"), Map.entry("oro", "gold_block"),
+        Map.entry("diamante", "diamond_block"), Map.entry("esmeralda", "emerald_block"),
+        Map.entry("netherita", "netherite_block"), Map.entry("lapis", "lapis_block"),
+        Map.entry("redstone", "redstone_block"), Map.entry("carbon", "coal_block"),
+        Map.entry("cobre", "copper_block"), Map.entry("ladrillo", "bricks"),
+        Map.entry("nether", "netherrack"), Map.entry("bedrock", "bedrock"),
+        Map.entry("concreto.negro", "black_concrete"), Map.entry("concreto.blanco", "white_concrete"),
+        Map.entry("concreto.rojo", "red_concrete"), Map.entry("lana.blanca", "white_wool"),
+        Map.entry("lana.negra", "black_wool"), Map.entry("lana.roja", "red_wool"),
+        Map.entry("cuarzo", "quartz_block"), Map.entry("prismarina", "prismarine"),
+        Map.entry("end", "end_stone"), Map.entry("basalto", "smooth_basalt"),
+        Map.entry("deepslate", "deepslate"), Map.entry("roble", "oak_planks"),
+        Map.entry("tronco", "oak_log"), Map.entry("cristal.negro", "black_stained_glass"),
+        Map.entry("cristal.rojo", "red_stained_glass")
+    );
+
+    private static final Pattern LLAVES = Pattern.compile("\\{([^}]*)\\}");
+
     // ------------------------------------------------------------------ ajustes
     private final SettingGroup sg = settings.getDefaultGroup();
     private final SettingGroup sgC = settings.createGroup("Cofres");
@@ -96,10 +126,10 @@ public class ObsiRefill extends Module {
 
     private final Setting<Integer> minimo = sg.add(new IntSetting.Builder()
         .name("minimo")
-        .description("Rellena cuando te queda esta cantidad de ese material o menos.")
-        .defaultValue(64)
+        .description("Rellena cuando te queda esta cantidad de ese material o menos. Si el printer pone muy rapido, subilo.")
+        .defaultValue(256)
         .range(0, 2304)
-        .sliderRange(0, 512)
+        .sliderRange(0, 1024)
         .build());
 
     private final Setting<Integer> stacks = sg.add(new IntSetting.Builder()
@@ -154,6 +184,12 @@ public class ObsiRefill extends Module {
         .defaultValue(true)
         .build());
 
+    private final Setting<Boolean> sinPausaFoco = sg.add(new BoolSetting.Builder()
+        .name("sin-pausa-al-perder-foco")
+        .description("Mientras el modulo esta activo, desactiva la pausa automatica de Minecraft cuando la ventana pierde el foco (varias cuentas / alt-tab). Al apagar el modulo vuelve a como estaba.")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Boolean> soloLoQueTengo = sg.add(new BoolSetting.Builder()
         .name("solo-lo-que-tengo")
         .description("Solo rellena materiales que alguna vez tuviste (suelto o en una shulker). Si tu logo es solo de llorona, no busca obsidiana comun.")
@@ -175,8 +211,14 @@ public class ObsiRefill extends Module {
 
     private final Setting<List<String>> cofresCfg = sgC.add(new StringListSetting.Builder()
         .name("cofres")
-        .description("Coordenadas de cofres/barriles/shulkers con material. Una por linea: x y z")
+        .description("Cofres/barriles/shulkers con material. Una por linea: x y z {codigo}. Ej: 100 64 200 {obsi} o 105 64 200 {obsi+obsi.cry}. Sin codigo = sirve para todo. Codigos en codigos_materiales_cofres.txt")
         .defaultValue(new ArrayList<>())
+        .build());
+
+    private final Setting<Boolean> cofresOtros = sgC.add(new BoolSetting.Builder()
+        .name("usar-cofres-de-otro-material")
+        .description("Si no encuentra el material en los cofres marcados para el, prueba tambien los marcados para otro material (por si hay de sobra).")
+        .defaultValue(true)
         .build());
 
     private final Setting<Integer> buscarRadio = sgC.add(new IntSetting.Builder()
@@ -233,6 +275,8 @@ public class ObsiRefill extends Module {
     private Caja cajaActual;
     private final List<Caja> cajas = new ArrayList<>();
     private final Set<Item> avisados = new HashSet<>();
+    private final Set<String> codigosMalos = new HashSet<>();
+    private boolean pausaOriginal, pausaCambiada;
 
     // colocacion
     private BlockPos soporte, destino;
@@ -269,6 +313,7 @@ public class ObsiRefill extends Module {
     public void onActivate() {
         cajas.clear();
         avisados.clear();
+        codigosMalos.clear();
         cofres.clear();
         bloqueadoHasta.clear();
         fallosViaje.clear();
@@ -283,6 +328,11 @@ public class ObsiRefill extends Module {
         fallos = 0;
         cooldown = 0;
         cambiar(Estado.VIGILAR);
+        if (sinPausaFoco.get() && mc.options != null) {
+            pausaOriginal = mc.options.pauseOnLostFocus;
+            mc.options.pauseOnLostFocus = false;
+            pausaCambiada = true;
+        }
         if (modulo() == null) {
             warning("No encontre el modulo '" + printer.get() + "'. Revisa el nombre.");
         }
@@ -290,6 +340,10 @@ public class ObsiRefill extends Module {
 
     @Override
     public void onDeactivate() {
+        if (pausaCambiada && mc.options != null) {
+            mc.options.pauseOnLostFocus = pausaOriginal;
+            pausaCambiada = false;
+        }
         limpiar();
         regreso = null;
         volviendo = false;
@@ -511,8 +565,9 @@ public class ObsiRefill extends Module {
                     return;
                 }
                 InvUtils.swap(hotbarSlot, true);
+                mc.options.sneakKey.setPressed(true); // agachado: el click derecho coloca en vez de abrir cosas
                 paso = 2;
-                espera = 1;
+                espera = 2;
             }
             case 2 -> {
                 if (!lugarSigueValido()) {
@@ -527,6 +582,7 @@ public class ObsiRefill extends Module {
             }
             case 3 -> {
                 if (mc.world.getBlockState(destino).getBlock() instanceof ShulkerBoxBlock) {
+                    mc.options.sneakKey.setPressed(false);
                     InvUtils.swapBack();
                     cajaActual = new Caja(destino);
                     cajas.add(cajaActual);
@@ -627,6 +683,8 @@ public class ObsiRefill extends Module {
             return;
         }
         InvUtils.swapBack();
+        // la shulker vacia queda puesta en el mundo, pero la sacamos de la lista para que no crezca sin limite
+        if (cajaActual != null && cajaActual.contenido.isEmpty()) cajas.remove(cajaActual);
         terminar(cooldown > 0 ? cooldown : 5);
     }
 
@@ -661,7 +719,7 @@ public class ObsiRefill extends Module {
             return;
         }
 
-        if (ticksEstado % 20 == 1) PathManagers.get().moveTo(cofreActual, true);
+        if (ticksEstado % 20 == 1) moverACofre(cofreActual);
     }
 
     private void cAbrir() {
@@ -696,6 +754,12 @@ public class ObsiRefill extends Module {
             }
             abrirBloque(cofreActual);
         }
+    }
+
+    /** Si el cofre esta a otra altura no ignora la Y (si no, nunca llegaba): apunta al bloque de arriba del cofre. */
+    private void moverACofre(BlockPos p) {
+        boolean parecida = Math.abs(mc.player.getBlockY() - p.getY()) <= 3;
+        PathManagers.get().moveTo(parecida ? p : p.up(), parecida);
     }
 
     private void cSacar() {
@@ -842,13 +906,22 @@ public class ObsiRefill extends Module {
         bloquear(it, Math.min(1200 * f, 6000), "No pude traer {item} de los cofres.");
     }
 
-    /** Elige el cofre mas conveniente: primero los de la lista, despues los encontrados cerca. */
+    /**
+     * Elige el cofre mas conveniente.
+     * Orden: 1) cofres marcados con el codigo de ESE material, 2) cofres sin codigo (sirven para todo),
+     * 3) cofres marcados para otro material (si esta activado), 4) los encontrados cerca.
+     * Dentro de cada grupo, el mas cercano.
+     */
     private BlockPos elegirCofre(Item necesita) {
         long ahora = mc.world.getTime();
         List<BlockPos> lista = new ArrayList<>();
+        Map<BlockPos, Set<Item>> codigos = new HashMap<>();
         for (String s : cofresCfg.get()) {
             BlockPos p = parsear(s);
-            if (p != null && !lista.contains(p)) lista.add(p);
+            if (p == null) continue;
+            if (!lista.contains(p)) lista.add(p);
+            Set<Item> t = etiquetas(s);
+            if (!t.isEmpty()) codigos.computeIfAbsent(p, k -> new HashSet<>()).addAll(t);
         }
         int manuales = lista.size();
         if (buscarRadio.get() > 0) escanear(buscarRadio.get(), lista);
@@ -866,10 +939,48 @@ public class ObsiRefill extends Module {
                 Long visto = c.sinItem.get(necesita);
                 if (visto != null && ahora - visto < esperaTicks) continue;
             }
-            double score = yo.distanceTo(Vec3d.ofCenter(p)) + (i >= manuales ? 100000 : 0);
+
+            double extra;
+            if (i >= manuales) {
+                extra = 100000;                                   // encontrado por el escaneo
+            } else {
+                Set<Item> t = codigos.get(p);
+                if (t == null) extra = 20000;                     // sin codigo: sirve para todo
+                else if (t.contains(necesita)) extra = 0;         // marcado para este material
+                else if (!cofresOtros.get()) continue;            // marcado para otro material
+                else extra = 50000;
+            }
+
+            double score = yo.distanceTo(Vec3d.ofCenter(p)) + extra;
             if (score < mejorScore) { mejorScore = score; mejor = p; }
         }
         return mejor;
+    }
+
+    /** Lee los codigos {obsi}, {obsi.cry}, {obsi+obsi.cry}... de una linea de la lista de cofres. */
+    private Set<Item> etiquetas(String linea) {
+        Set<Item> r = new HashSet<>();
+        if (linea == null) return r;
+        Matcher m = LLAVES.matcher(linea);
+        while (m.find()) {
+            for (String parte : m.group(1).split("[,;+|]")) {
+                String c = parte.trim().toLowerCase();
+                if (c.isEmpty()) continue;
+                Item it = resolverCodigo(c);
+                if (it != null) r.add(it);
+                else if (codigosMalos.add(c)) warning("No conozco el codigo {" + c + "} de la lista de cofres (mira codigos_materiales_cofres.txt).");
+            }
+        }
+        return r;
+    }
+
+    /** Codigo corto (obsi), nombre de bloque (crying_obsidian) o con namespace (minecraft:glowstone). */
+    private Item resolverCodigo(String codigo) {
+        String id = ALIAS.getOrDefault(codigo, codigo);
+        if (!id.contains(":")) id = "minecraft:" + id;
+        Identifier ident = Identifier.tryParse(id);
+        if (ident == null || !Registries.ITEM.containsId(ident)) return null;
+        return Registries.ITEM.get(ident);
     }
 
     private void escanear(int r, List<BlockPos> lista) {
@@ -919,7 +1030,7 @@ public class ObsiRefill extends Module {
     private BlockPos parsear(String s) {
         if (s == null) return null;
         try {
-            Matcher m = Pattern.compile("-?\\d+").matcher(s);
+            Matcher m = Pattern.compile("-?\\d+").matcher(LLAVES.matcher(s).replaceAll(" "));
             int[] v = new int[3];
             int n = 0;
             while (n < 3 && m.find()) v[n++] = Integer.parseInt(m.group());
@@ -1017,6 +1128,7 @@ public class ObsiRefill extends Module {
 
     private void limpiar() {
         PathManagers.get().stop();
+        if (mc.options != null) mc.options.sneakKey.setPressed(false);
         if (mc.player != null) {
             if (hayContenedorAbierto()) mc.player.closeHandledScreen();
             InvUtils.swapBack();

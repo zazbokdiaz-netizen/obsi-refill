@@ -23,6 +23,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -131,6 +132,12 @@ public class ObsiDefensa extends Module {
         .defaultValue(28.0)
         .range(5.0, 90.0)
         .sliderRange(5.0, 90.0)
+        .build());
+
+    private final Setting<Boolean> noCaer = sgPelea.add(new BoolSetting.Builder()
+        .name("no-caer-al-vacio")
+        .description("No camina hacia adelante si adelante no hay piso (importante en builds en el cielo): espera a que el enemigo venga.")
+        .defaultValue(true)
         .build());
 
     private final Setting<Boolean> criticos = sgPelea.add(new BoolSetting.Builder()
@@ -424,7 +431,7 @@ public class ObsiDefensa extends Module {
         // sin correr: correr anula los criticos
         mc.player.setSprinting(false);
         mc.options.sprintKey.setPressed(false);
-        mc.options.forwardKey.setPressed(d > 2.3);
+        mc.options.forwardKey.setPressed(d > 2.3 && (!noCaer.get() || haySueloAdelante()));
 
         boolean critPosible = criticos.get() && !mc.player.isTouchingWater() && !mc.player.isClimbing();
 
@@ -440,6 +447,25 @@ public class ObsiDefensa extends Module {
             mc.options.jumpKey.setPressed(false);
             if (enAlcance && apuntando && cd >= 0.95f) golpear(t);
         }
+    }
+
+    /** true si 1 y 2 bloques adelante (segun hacia donde mira) hay piso en los 3 bloques de abajo. */
+    private boolean haySueloAdelante() {
+        double yr = Math.toRadians(mc.player.getYaw());
+        double fx = -Math.sin(yr);
+        double fz = Math.cos(yr);
+        int y0 = mc.player.getBlockPos().getY();
+        for (double dist : new double[] {0.9, 1.7}) {
+            int bx = MathHelper.floor(mc.player.getX() + fx * dist);
+            int bz = MathHelper.floor(mc.player.getZ() + fz * dist);
+            boolean hay = false;
+            for (int dy = 1; dy <= 3; dy++) {
+                BlockPos p = new BlockPos(bx, y0 - dy, bz);
+                if (!mc.world.getBlockState(p).getCollisionShape(mc.world, p).isEmpty()) { hay = true; break; }
+            }
+            if (!hay) return false;
+        }
+        return true;
     }
 
     private void golpear(Entity t) {
@@ -482,6 +508,8 @@ public class ObsiDefensa extends Module {
     // ------------------------------------------------------------ atacantes
     private void alRecibirGolpe(long ahora) {
         if (!pelear.get()) return;
+        // dano que no es de un golpe (fuego, lava): no buscar a nadie a quien culpar
+        if (mc.player.isOnFire() || mc.player.isInLava()) return;
         long hasta = ahora + olvidar.get();
 
         // si el que ya sabemos que ataca sigue cerca, solo se refresca
@@ -505,6 +533,7 @@ public class ObsiDefensa extends Module {
 
             double d = mc.player.distanceTo(le);
             if (d > radioDeteccion.get()) continue;
+            if (!mc.player.canSee(le)) continue; // si no lo veo, no pudo ser el
 
             Vec3d mirada = le.getRotationVec(1.0f);
             Vec3d haciaMi = mc.player.getEyePos().subtract(le.getEyePos()).normalize();

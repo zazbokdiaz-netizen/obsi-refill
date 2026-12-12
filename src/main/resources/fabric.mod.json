@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "obsi-refill",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "name": "Obsi Refill",
-  "description": "Rellena obsidiana desde shulkers que quedan puestas bajo el logo.",
+  "description": "Rellena obsidiana desde shulkers puestas bajo el logo y va a cofres marcados con {codigo} de material.",
   "authors": ["zazbo"],
   "environment": "client",
   "entrypoints": { "meteor": ["com.imps.refill.RefillAddon"] },
