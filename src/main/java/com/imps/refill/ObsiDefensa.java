@@ -42,8 +42,8 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
  * 1) Si algo te pega (mob hostil o jugador) se da vuelta de a poco, se acerca y le pega
  *    con criticos (salto + golpe cayendo), como un jugador real. Solo pelea con lo que
  *    te pego, no es un kill aura.
- * 2) Cuando te queda poca vida (vida + absorcion) pausa el printer y a ObsiRefill,
- *    se come un gap y despues deja todo seguir normal.
+ * 2) Cuando te queda poca vida (vida + absorcion) o poca hambre (ya no podes correr)
+ *    pausa el printer y a ObsiRefill, come y despues deja todo seguir normal.
  */
 public class ObsiDefensa extends Module {
 
@@ -174,6 +174,33 @@ public class ObsiDefensa extends Module {
         .sliderRange(1, 6)
         .build());
 
+    private final Setting<Boolean> comerHambre = sgComer.add(new BoolSetting.Builder()
+        .name("comer-por-hambre")
+        .description("Tambien come cuando baja la barra de hambre (con 6 o menos ya no se puede correr).")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Integer> hambreMinima = sgComer.add(new IntSetting.Builder()
+        .name("hambre-comer")
+        .description("Come cuando la comida es esto o menos (6 = 3 pollitos, ya no podes correr).")
+        .defaultValue(6)
+        .range(1, 19)
+        .sliderRange(1, 19)
+        .build());
+
+    private final Setting<List<Item>> comidaHambre = sgComer.add(new ItemListSetting.Builder()
+        .name("comida-hambre")
+        .description("Que comer cuando es por hambre (asi no gastas gaps), en orden de preferencia.")
+        .defaultValue(Items.COOKED_BEEF, Items.COOKED_PORKCHOP, Items.COOKED_MUTTON, Items.COOKED_CHICKEN,
+            Items.GOLDEN_CARROT, Items.BAKED_POTATO, Items.BREAD)
+        .build());
+
+    private final Setting<Boolean> gapPorHambre = sgComer.add(new BoolSetting.Builder()
+        .name("gap-si-no-hay-comida")
+        .description("Si tiene hambre y no tiene comida comun, come gap igual.")
+        .defaultValue(true)
+        .build());
+
     // ------------------------------------------------------------------- estado
     private Modo modo = Modo.LIBRE;
     private int gracia, paso, espera, ticksModo, ticksComiendo, seguidas, eatCooldown;
@@ -209,8 +236,11 @@ public class ObsiDefensa extends Module {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) {
             ocupado = false;
             modo = Modo.LIBRE;
+            cambiado = false;
+            PrinterControl.alDesconectar(this); // si no, el printer quedaba apagado para siempre
             return;
         }
+        PrinterControl.restaurarPendiente();
 
         if (!mc.player.isAlive()) {
             if (modo != Modo.LIBRE) terminarTodo();
@@ -242,12 +272,12 @@ public class ObsiDefensa extends Module {
     }
 
     private void decidirModo(float total, long ahora) {
-        if (comer.get() && total <= vidaComer.get() && eatCooldown == 0) {
+        if (debeComer() && eatCooldown == 0) {
             if (buscarComida() >= 0) {
                 empezar(Modo.COMER);
                 return;
             }
-            aviso("Poca vida pero no tengo gaps en el inventario.", ahora);
+            aviso(pocaVida() ? "Poca vida pero no tengo gaps en el inventario." : "Tengo hambre pero no tengo comida.", ahora);
             eatCooldown = 100;
         }
         if (pelear.get() && elegirObjetivo() != null) empezar(Modo.PELEA);
@@ -357,7 +387,7 @@ public class ObsiDefensa extends Module {
 
     private void terminarComida() {
         seguidas++;
-        if (vidaTotal() <= vidaComer.get() && seguidas < maxSeguidas.get() && buscarComida() >= 0) {
+        if (debeComer() && seguidas < maxSeguidas.get() && buscarComida() >= 0) {
             paso = 0;
             ticksComiendo = 0;
             espera = 2;
@@ -374,8 +404,30 @@ public class ObsiDefensa extends Module {
         else terminarTodo();
     }
 
+    private boolean pocaVida() {
+        return vidaTotal() <= vidaComer.get();
+    }
+
+    private boolean tieneHambre() {
+        return comerHambre.get() && mc.player.getHungerManager().getFoodLevel() <= hambreMinima.get();
+    }
+
+    private boolean debeComer() {
+        return comer.get() && (pocaVida() || tieneHambre());
+    }
+
+    /** Con poca vida: gaps. Solo por hambre: comida comun primero, y gap si no hay (si esta permitido). */
     private int buscarComida() {
-        for (Item it : comida.get()) {
+        if (!pocaVida()) {
+            int s = buscarEn(comidaHambre.get());
+            if (s >= 0) return s;
+            if (!gapPorHambre.get()) return -1;
+        }
+        return buscarEn(comida.get());
+    }
+
+    private int buscarEn(List<Item> lista) {
+        for (Item it : lista) {
             for (int i = 0; i < 36; i++) {
                 ItemStack s = mc.player.getInventory().getStack(i);
                 if (!s.isEmpty() && s.isOf(it)) return i;
@@ -398,7 +450,7 @@ public class ObsiDefensa extends Module {
         ticksModo++;
 
         // la vida manda: si bajo mucho, primero comer
-        if (comer.get() && vidaTotal() <= vidaComer.get() && eatCooldown == 0 && buscarComida() >= 0) {
+        if (debeComer() && eatCooldown == 0 && buscarComida() >= 0) {
             cambiarModo(Modo.COMER);
             return;
         }

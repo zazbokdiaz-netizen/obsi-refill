@@ -16,8 +16,14 @@ public final class PrinterControl {
     private static boolean estabaOn = false;
     private static boolean forzarPrender = false;
     private static String nombre = "";
+    private static boolean pendienteRestaurar = false;
 
     private PrinterControl() {}
+
+    /** true si algun modulo nuestro tiene apagado el printer (o esta por volver a prenderlo). */
+    public static boolean enUso() {
+        return !duenos.isEmpty() || pendienteRestaurar;
+    }
 
     public static void pausar(Object dueno, String nombreModulo) {
         if (nombreModulo == null || nombreModulo.isEmpty()) return;
@@ -33,6 +39,27 @@ public final class PrinterControl {
             if (estabaOn) m.toggle();
         }
         duenos.add(dueno);
+    }
+
+    /**
+     * Se perdio la conexion o el mundo (kick, cola de 2b2t, cambio de servidor): ese dueno ya no esta.
+     * No toca ningun modulo (no hay mundo), solo recuerda que hay que volver a prender el printer.
+     * Sin esto el printer quedaba apagado para siempre y los bots se quedaban parados.
+     */
+    public static void alDesconectar(Object dueno) {
+        if (!duenos.remove(dueno)) return;
+        if (!duenos.isEmpty()) return;
+        pendienteRestaurar = pendienteRestaurar || estabaOn || forzarPrender;
+        estabaOn = false;
+        forzarPrender = false;
+    }
+
+    /** Llamar en cada tick con mundo: si quedo pendiente prender el printer, lo prende. */
+    public static void restaurarPendiente() {
+        if (!pendienteRestaurar || !duenos.isEmpty()) return;
+        pendienteRestaurar = false;
+        Module m = Modules.get().get(nombre);
+        if (m != null && !m.isActive()) m.toggle();
     }
 
     public static void liberar(Object dueno, boolean forzar) {

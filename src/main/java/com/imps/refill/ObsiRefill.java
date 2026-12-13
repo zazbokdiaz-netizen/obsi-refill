@@ -16,6 +16,7 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.block.AbstractChestBlock;
 import net.minecraft.block.BarrelBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
@@ -52,7 +53,7 @@ import java.util.regex.Pattern;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 /**
- * Obsi Refill 0.4.0
+ * Obsi Refill 0.6.0
  *
  * - Cuando te queda poco material, agarra una shulker del inventario, la pone
  *   (por defecto boca abajo), saca todo lo que pueda y LA DEJA PUESTA.
@@ -86,7 +87,9 @@ public class ObsiRefill extends Module {
     private static class Cofre {
         boolean fallo = false;
         long visita = -1;                                // cuando fallo (no se pudo abrir / no estaba)
+        long muertoHasta = 0;                            // el cofre no existe: no volver a ir hasta ese tick
         final Map<Item, Long> sinItem = new HashMap<>(); // cuando se vio sin ese material
+        final Map<Item, Integer> sinVeces = new HashMap<>(); // cuantas veces seguidas estuvo sin ese material (espera creciente)
     }
 
     /** Codigos cortos para los cofres: {obsi}, {obsi.cry}, ... (ver codigos_materiales_cofres.txt). */
@@ -277,6 +280,7 @@ public class ObsiRefill extends Module {
     private final Set<Item> avisados = new HashSet<>();
     private final Set<String> codigosMalos = new HashSet<>();
     private boolean pausaOriginal, pausaCambiada;
+    private int menuTicks;
 
     // colocacion
     private BlockPos soporte, destino;
@@ -353,7 +357,12 @@ public class ObsiRefill extends Module {
     // --------------------------------------------------------------------- tick
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) {
+            // desconexion / cambio de servidor: se olvida de todo lo que estaba haciendo
+            if (estado != Estado.VIGILAR || regreso != null || pausadoPorDefensa) reiniciarPorDesconexion();
+            return;
+        }
+        PrinterControl.restaurarPendiente();
 
         // ObsiDefensa esta peleando o comiendo: nos frenamos del todo
         if (ObsiDefensa.ocupado) {
@@ -403,6 +412,21 @@ public class ObsiRefill extends Module {
         }
     }
 
+    private void reiniciarPorDesconexion() {
+        PrinterControl.alDesconectar(this);
+        if (mc.options != null) mc.options.sneakKey.setPressed(false);
+        cajaActual = null;
+        cofreActual = null;
+        regreso = null;
+        volviendo = false;
+        visitadosViaje.clear();
+        pausadoPorDefensa = false;
+        manoLista = false;
+        fallos = 0;
+        cooldown = 100;
+        cambiar(Estado.VIGILAR);
+    }
+
     private int limite(Estado e) {
         return switch (e) {
             case VIGILAR -> 0;
@@ -422,7 +446,15 @@ public class ObsiRefill extends Module {
     // ------------------------------------------------------------------ estados
     private void vigilar() {
         if (cooldown > 0) { cooldown--; return; }
-        if (hayMenuAbierto()) return;
+        if (hayMenuAbierto()) {
+            // menu "fantasma" (no hay pantalla pero el cliente cree que hay un cofre abierto): lo cierra
+            if (mc.currentScreen == null && ++menuTicks > 40) {
+                mc.player.closeHandledScreen();
+                menuTicks = 0;
+            }
+            return;
+        }
+        menuTicks = 0;
 
         // en un viaje: si ya no hace falta nada, volver al punto de partida
         if (regreso != null && !volviendo && !algunoNecesitaRellenar()) volviendo = true;
@@ -710,10 +742,21 @@ public class ObsiRefill extends Module {
         if (alcanza(cofreActual)) {
             PathManagers.get().stop();
             if (!esContenedor(cofreActual)) {
-                marcarFallo(cofreActual, "No hay ningun cofre en " + fmt(cofreActual) + ".");
-                cofreActual = null;
-                cambiar(Estado.DECIDIR);
-                return;
+                BlockPos cerca = contenedorCerca(cofreActual);
+                if (cerca != null) {
+                    if (codigosMalos.add("cerca:" + fmt(cofreActual))) {
+                        warning("En " + fmt(cofreActual) + " no hay cofre, pero encontre uno en " + fmt(cerca) + ". Uso ese (revisa las coords de la lista).");
+                    }
+                    cofreActual = cerca;
+                } else if (++intentos < 40) {
+                    return; // espera 2 segundos: puede ser lag y que el bloque todavia no llego al cliente
+                } else {
+                    marcarFallo(cofreActual, "No hay ningun cofre en " + fmt(cofreActual) + " (ahi hay: " + nombreBloque(cofreActual) + "). No vuelvo a ir ahi por 10 min; revisa la lista 'cofres'.");
+                    info(cofreActual).muertoHasta = mc.world.getTime() + 12000;
+                    cofreActual = null;
+                    cambiar(Estado.DECIDIR);
+                    return;
+                }
             }
             cambiar(Estado.C_ABRIR);
             return;
@@ -728,7 +771,8 @@ public class ObsiRefill extends Module {
         if (hayContenedorAbierto()) { cambiar(Estado.C_SACAR); return; }
 
         if (!esContenedor(cofreActual)) {
-            marcarFallo(cofreActual, "El cofre en " + fmt(cofreActual) + " ya no esta.");
+            marcarFallo(cofreActual, "El cofre en " + fmt(cofreActual) + " ya no esta. No vuelvo a ir ahi por 10 min.");
+            info(cofreActual).muertoHasta = mc.world.getTime() + 12000;
             cofreActual = null;
             cambiar(Estado.DECIDIR);
             return;
@@ -780,7 +824,7 @@ public class ObsiRefill extends Module {
 
         // este cofre no tiene lo que falta: lo recuerdo y me voy (nada de quedarse abriendo y cerrando)
         if (sacadosCofre == 0 && !hayEnCofre(h, n, necesito)) {
-            info(cofreActual).sinItem.put(necesito, mc.world.getTime());
+            anotarSin(cofreActual, necesito);
             cambiar(Estado.C_CERRAR);
             return;
         }
@@ -824,12 +868,13 @@ public class ObsiRefill extends Module {
 
         if (slot < 0) {
             // si este cofre no tiene NADA del material que falta, lo recuerdo (solo para ese material)
-            if (!hayEnCofre(h, n, necesito)) info(cofreActual).sinItem.put(necesito, mc.world.getTime());
+            if (!hayEnCofre(h, n, necesito)) anotarSin(cofreActual, necesito);
             cambiar(Estado.C_CERRAR);
             return;
         }
 
         InvUtils.shiftClick().slotId(slot);
+        info(cofreActual).sinVeces.remove(necesito);
         sacadosCofre++;
         espera = delay.get();
     }
@@ -931,13 +976,19 @@ public class ObsiRefill extends Module {
         Vec3d yo = mc.player.getEyePos();
         for (int i = 0; i < lista.size(); i++) {
             BlockPos p = lista.get(i);
-            if (i >= manuales && !esContenedor(p)) continue;
+            if (visitadosViaje.contains(p)) continue;
+            if (i >= manuales && !esContenedor(p)) continue; // cofre encontrado por el escaneo que ya no esta (lo movieron): ignorarlo
             Cofre c = cofres.get(p);
             if (c != null) {
                 long esperaTicks = reintento.get() * 20L;
+                if (c.muertoHasta > ahora) continue;
                 if (c.fallo && ahora - c.visita < esperaTicks) continue;
                 Long visto = c.sinItem.get(necesita);
-                if (visto != null && ahora - visto < esperaTicks) continue;
+                if (visto != null) {
+                    int veces = c.sinVeces.getOrDefault(necesita, 1);
+                    long esperaSin = esperaTicks * (1L << Math.min(veces - 1, 4)); // x1, x2, x4, x8, x16
+                    if (ahora - visto < esperaSin) continue;
+                }
             }
 
             double extra;
@@ -1049,6 +1100,14 @@ public class ObsiRefill extends Module {
         return cofres.computeIfAbsent(p, k -> new Cofre());
     }
 
+    /** Este cofre no tiene el material: lo recuerdo y cada vez espero mas antes de volver a abrirlo (sin bucles). */
+    private void anotarSin(BlockPos p, Item it) {
+        Cofre c = info(p);
+        c.sinItem.put(it, mc.world.getTime());
+        c.sinVeces.merge(it, 1, Integer::sum);
+        msg("Cofre " + fmt(p) + ": no tiene " + it.getDefaultStack().getName().getString() + ". Lo salto un rato.");
+    }
+
     private void marcarFallo(BlockPos p, String msg) {
         Cofre c = info(p);
         c.fallo = true;
@@ -1063,7 +1122,28 @@ public class ObsiRefill extends Module {
 
     private boolean esContenedor(BlockPos p) {
         Block b = mc.world.getBlockState(p).getBlock();
-        return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock;
+        return b instanceof AbstractChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock;
+    }
+
+    /** Busca un contenedor pegado a esas coords (por si la lista tiene la Y o una coord corrida por 1). */
+    private BlockPos contenedorCerca(BlockPos p) {
+        BlockPos mejor = null;
+        double md = Double.MAX_VALUE;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos q = p.add(dx, dy, dz);
+                    if (!esContenedor(q)) continue;
+                    double d = dx * dx + dy * dy + dz * dz;
+                    if (d < md) { md = d; mejor = q; }
+                }
+            }
+        }
+        return mejor;
+    }
+
+    private String nombreBloque(BlockPos p) {
+        return Registries.BLOCK.getId(mc.world.getBlockState(p).getBlock()).toString();
     }
 
     private boolean hayContenedorAbierto() {
