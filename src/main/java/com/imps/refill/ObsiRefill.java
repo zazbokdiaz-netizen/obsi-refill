@@ -822,9 +822,13 @@ public class ObsiRefill extends Module {
             return;
         }
 
+        // un dub lleno de shulkers pesa cientos de KB: el contenido puede tardar en llegar al cliente.
+        // No decido "esta vacio" hasta que aparezca algo en algun slot (o pasen 5 segundos).
+        if (sacadosCofre == 0 && !hayAlgoEnCofre(h, n) && ticksEstado < 100) return;
+
         // este cofre no tiene lo que falta: lo recuerdo y me voy (nada de quedarse abriendo y cerrando)
         if (sacadosCofre == 0 && !hayEnCofre(h, n, necesito)) {
-            anotarSin(cofreActual, necesito);
+            anotarSin(cofreActual, necesito, resumenCofre(h, n, necesito));
             cambiar(Estado.C_CERRAR);
             return;
         }
@@ -868,7 +872,7 @@ public class ObsiRefill extends Module {
 
         if (slot < 0) {
             // si este cofre no tiene NADA del material que falta, lo recuerdo (solo para ese material)
-            if (!hayEnCofre(h, n, necesito)) anotarSin(cofreActual, necesito);
+            if (!hayEnCofre(h, n, necesito)) anotarSin(cofreActual, necesito, resumenCofre(h, n, necesito));
             cambiar(Estado.C_CERRAR);
             return;
         }
@@ -1101,11 +1105,34 @@ public class ObsiRefill extends Module {
     }
 
     /** Este cofre no tiene el material: lo recuerdo y cada vez espero mas antes de volver a abrirlo (sin bucles). */
-    private void anotarSin(BlockPos p, Item it) {
+    private void anotarSin(BlockPos p, Item it, String detalle) {
         Cofre c = info(p);
         c.sinItem.put(it, mc.world.getTime());
         c.sinVeces.merge(it, 1, Integer::sum);
-        msg("Cofre " + fmt(p) + ": no tiene " + it.getDefaultStack().getName().getString() + ". Lo salto un rato.");
+        msg("Cofre " + fmt(p) + ": no tiene " + it.getDefaultStack().getName().getString() + " (" + detalle + "). Lo salto un rato.");
+    }
+
+    /** true si ya llego algo al cofre abierto (cualquier slot con un item). */
+    private boolean hayAlgoEnCofre(ScreenHandler h, int n) {
+        for (int i = 0; i < n; i++) {
+            if (!h.getSlot(i).getStack().isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** Lo que el bot vio en el cofre, para entender por que dice que no hay material. */
+    private String resumenCofre(ScreenHandler h, int n, Item it) {
+        int conAlgo = 0, shulkers = 0, conMaterial = 0, sinDatos = 0;
+        for (int i = 0; i < n; i++) {
+            ItemStack s = h.getSlot(i).getStack();
+            if (s.isEmpty()) continue;
+            conAlgo++;
+            if (!esShulker(s)) continue;
+            shulkers++;
+            if (s.get(DataComponentTypes.CONTAINER) == null) sinDatos++;
+            else if (esShulkerCon(s, it)) conMaterial++;
+        }
+        return "vi " + conAlgo + " slots con items, " + shulkers + " shulkers, " + conMaterial + " con ese material, " + sinDatos + " sin datos de contenido";
     }
 
     private void marcarFallo(BlockPos p, String msg) {
